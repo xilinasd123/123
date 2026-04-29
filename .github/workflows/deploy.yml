@@ -20,8 +20,7 @@ jobs:
             --exclude=.github \
             --exclude=server/node_modules \
             --exclude=.codex-ssh-tmp \
-            --exclude=live-h5-project.tar.gz \
-            -czf live-h5-project.tar.gz .
+            -czf "$RUNNER_TEMP/live-h5-project.tar.gz" .
 
       - name: Upload archive to server
         uses: appleboy/scp-action@v0.1.7
@@ -30,7 +29,7 @@ jobs:
           username: ${{ secrets.SERVER_USER }}
           password: ${{ secrets.SERVER_PASSWORD }}
           port: ${{ secrets.SERVER_PORT || 22 }}
-          source: live-h5-project.tar.gz
+          source: ${{ runner.temp }}/live-h5-project.tar.gz
           target: /www/
 
       - name: Deploy on server
