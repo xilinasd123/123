@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>直播管理员后台</title>
+    <link rel="stylesheet" href="/admin/admin.css" />
+  </head>
+  <body>
+    <div class="admin-app">
+      <section id="loginView" class="login-view">
+        <div class="login-card">
+          <p class="eyebrow">独立管理员后台</p>
+          <h1>管理员登录</h1>
+          <p class="hint">请使用后端配置的管理员账号密码登录后台。</p>
+          <form id="loginForm" class="login-form">
+            <label>
+              <span>账号</span>
+              <input id="usernameInput" type="text" autocomplete="username" required />
+            </label>
+            <label>
+              <span>密码</span>
+              <input
+                id="passwordInput"
+                type="password"
+                autocomplete="current-password"
+                required
+              />
+            </label>
+            <button type="submit" class="primary-button">登录后台</button>
+          </form>
+          <p id="loginError" class="error-text hidden"></p>
+        </div>
+      </section>
+
+      <section id="dashboardView" class="dashboard hidden">
+        <header class="dashboard-header">
+          <div>
+            <p class="eyebrow">直播控制台</p>
+            <h1>管理员快捷管理面板</h1>
+            <p id="adminIdentity" class="header-meta">管理员：--</p>
+          </div>
+          <div class="header-actions">
+            <div class="metric-card">
+              <span class="metric-label">在线人数</span>
+              <strong id="onlineCount">0</strong>
+            </div>
+            <div class="metric-card">
+              <span class="metric-label">直播状态</span>
+              <strong id="liveStatusValue">未开播</strong>
+            </div>
+            <button id="logoutButton" class="ghost-button" type="button">退出登录</button>
+          </div>
+        </header>
+
+        <main class="dashboard-grid">
+          <section class="panel">
+            <div class="panel-header">
+              <h2>直播状态管理</h2>
+              <p>切换后会实时同步到普通用户直播页面。</p>
+            </div>
+            <div class="status-actions">
+              <button class="status-button" data-status="offline" type="button">未开播</button>
+              <button class="status-button" data-status="live" type="button">直播中</button>
+              <button class="status-button" data-status="ended" type="button">直播已结束</button>
+            </div>
+            <p id="statusMessage" class="helper-text"></p>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2>管理员一键评论</h2>
+              <p>评论将由后端随机选取虚拟互动账号，并通过 Socket.IO 实时广播。</p>
+            </div>
+            <div class="quick-actions">
+              <button class="quick-button" data-preset="学到了" type="button">发送“学到了”</button>
+              <button class="quick-button" data-preset="111" type="button">发送“111”</button>
+              <button class="quick-button" data-preset="222" type="button">发送“222”</button>
+              <button id="randomButton" class="quick-button" type="button">随机发送一条</button>
+              <button id="startAutoButton" class="quick-button accent-outline" type="button">
+                连续自动发送
+              </button>
+              <button id="stopAutoButton" class="quick-button" type="button">停止自动发送</button>
+            </div>
+            <div class="custom-send">
+              <input
+                id="customCommentInput"
+                type="text"
+                maxlength="100"
+                placeholder="输入自定义管理员评论，最多 100 字"
+              />
+              <button id="sendCustomButton" class="primary-button" type="button">发送自定义评论</button>
+            </div>
+            <p id="commentMessage" class="helper-text"></p>
+          </section>
+
+          <section class="panel panel-comments">
+            <div class="panel-header">
+              <h2>最近评论列表</h2>
+              <p>支持删除评论，删除后所有在线用户会实时同步。</p>
+            </div>
+            <div id="commentList" class="admin-comment-list"></div>
+          </section>
+        </main>
+      </section>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="/admin/admin.js"></script>
+  </body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "name": "live-h5-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WeChat live H5 server with auth, realtime comments and admin console",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "pm2:start": "pm2 start ecosystem.config.js --env production",
+    "pm2:restart": "pm2 restart live-h5-server"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-session": "^1.18.1",
+    "socket.io": "^4.8.1"
+  }
+}

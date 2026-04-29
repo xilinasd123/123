@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>微信直播间</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">微信直播 H5</p>
+          <h1 id="roomTitle">直播间标题</h1>
+          <p class="meta-line">
+            <span id="anchorName">主播：--</span>
+            <span id="liveStatusText">加载中</span>
+            <span id="viewerCount">0 人在线</span>
+          </p>
+        </div>
+        <div class="topbar-actions">
+          <span id="statusChip" class="status-chip">加载中</span>
+          <button id="logoutButton" class="topbar-link hidden" type="button">退出登录</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <section class="player-section">
+          <div class="player-shell">
+            <div class="video-frame">
+              <video
+                id="liveVideo"
+                class="live-video"
+                playsinline
+                webkit-playsinline
+                x-webkit-airplay="deny"
+                x5-video-player-type="h5-page"
+                x5-video-player-fullscreen="true"
+                controls
+              ></video>
+
+              <div id="watermarkLayer" class="watermark-layer hidden"></div>
+
+              <div id="chatOverlay" class="chat-overlay"></div>
+
+              <div id="viewerGate" class="viewer-gate">
+                <div class="gate-card">
+                  <h2>需要登录后观看直播</h2>
+                  <p>登录后才能获取播放地址、观看直播并发送评论。</p>
+                  <div class="gate-actions">
+                    <button id="gateLoginButton" class="primary-button" type="button">
+                      微信授权登录
+                    </button>
+                    <button id="gateMockLoginButton" class="ghost-button hidden" type="button">
+                      本地测试登录
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="errorPanel" class="error-panel hidden">
+                <p id="errorMessage">视频加载失败，请稍后重试。</p>
+                <button id="retryButton" class="ghost-button" type="button">重试播放</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="chat-section">
+          <div class="chat-header">
+            <div>
+              <h2>互动评论</h2>
+              <p>实时展示所有在线用户和管理员后台发送的评论。</p>
+            </div>
+            <div id="loginStatusText" class="login-status">登录状态检测中</div>
+          </div>
+
+          <div id="authCard" class="auth-card hidden">
+            <h3>微信授权登录</h3>
+            <p>授权成功后，评论区会使用你的微信昵称和头像。</p>
+            <div class="auth-actions">
+              <button id="wechatLoginButton" class="primary-button" type="button">
+                微信授权登录
+              </button>
+              <button id="mockLoginButton" class="ghost-button hidden" type="button">
+                本地测试登录
+              </button>
+            </div>
+          </div>
+
+          <div id="userProfile" class="user-profile hidden">
+            <img id="profileAvatar" class="profile-avatar" src="" alt="用户头像" />
+            <div>
+              <strong id="profileNickname">微信用户</strong>
+              <p id="profileOpenId">用户ID：--</p>
+            </div>
+          </div>
+
+          <div id="chatList" class="chat-list" aria-live="polite"></div>
+        </section>
+      </main>
+
+      <footer class="composer">
+        <input
+          id="chatInput"
+          class="composer-input"
+          type="text"
+          maxlength="100"
+          placeholder="请先微信授权登录"
+        />
+        <button id="sendButton" class="primary-button composer-button" type="button">
+          发送
+        </button>
+      </footer>
+
+      <button id="courseEntryButton" class="course-entry-button hidden" type="button">
+        <span class="course-entry-icon" aria-hidden="true">🛒</span>
+        <span class="course-entry-copy">
+          <strong>小黄车</strong>
+          <span>升格课程</span>
+        </span>
+      </button>
+
+      <div id="courseModal" class="course-modal hidden" aria-hidden="true">
+        <div id="courseModalBackdrop" class="course-modal-backdrop"></div>
+        <section
+          class="course-card-sheet"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="courseCardTitle"
+        >
+          <button id="courseModalClose" class="course-modal-close" type="button" aria-label="关闭">
+            ×
+          </button>
+
+          <div class="course-card-hero">
+            <span id="courseCardTag" class="course-card-tag">升格课程</span>
+            <h2 id="courseCardTitle">升格课程介绍</h2>
+            <p id="courseCardSubtitle" class="course-card-subtitle">
+              把直播间里的兴趣，顺滑带到你的小程序课程页
+            </p>
+          </div>
+
+          <div class="course-card-content">
+            <p id="courseCardDescription" class="course-card-description"></p>
+            <div id="courseCardHighlights" class="course-card-highlights"></div>
+            <div id="courseCardPrice" class="course-card-price"></div>
+          </div>
+
+          <div class="course-card-footer">
+            <p id="courseLaunchHint" class="course-launch-hint">
+              请在微信内置浏览器中打开并使用 HTTPS 域名测试。
+            </p>
+            <div id="miniProgramLaunchWrap" class="mini-program-launch-wrap hidden"></div>
+            <button id="miniProgramFallbackButton" class="course-launch-button" type="button">
+              打开小程序查看课程
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <div id="focusWarning" class="focus-warning hidden">请勿录屏或传播直播内容</div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
+    <script src="https://res.wx.qq.com/open/js/jweixin-1.6.0.js"></script>
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,14 @@
+node_modules/
+server/node_modules/
+.env
+server/.env
+logs/
+dist/
+.DS_Store
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.codex-ssh-tmp/
+live-h5-project.tar.gz
