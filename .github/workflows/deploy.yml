@@ -1,0 +1,55 @@
+name: Deploy to ouruola
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Create deploy archive
+        run: |
+          tar \
+            --exclude=.git \
+            --exclude=.github \
+            --exclude=server/node_modules \
+            --exclude=.codex-ssh-tmp \
+            --exclude=live-h5-project.tar.gz \
+            -czf live-h5-project.tar.gz .
+
+      - name: Upload archive to server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: ${{ secrets.SERVER_PORT || 22 }}
+          source: live-h5-project.tar.gz
+          target: /www/
+
+      - name: Deploy on server
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: ${{ secrets.SERVER_PORT || 22 }}
+          script: |
+            set -e
+            mkdir -p /www/live-h5-project
+            find /www/live-h5-project -mindepth 1 -maxdepth 1 ! -name server -exec rm -rf {} +
+            mkdir -p /tmp/live-h5-deploy
+            rm -rf /tmp/live-h5-deploy/*
+            tar -xzf /www/live-h5-project.tar.gz -C /tmp/live-h5-deploy
+            cp -rf /tmp/live-h5-deploy/* /www/live-h5-project/
+            cd /www/live-h5-project/server
+            npm install --production
+            pm2 restart live-h5-server || pm2 start ecosystem.config.js --env production
+            nginx -t
+            nginx -s reload
