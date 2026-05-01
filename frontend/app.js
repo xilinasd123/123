@@ -1,20 +1,21 @@
-const ROOM_CONFIG = {
-  title: "夜谈直播间",
-  anchorName: "小明"
-};
-
-const ROOM_NAME = "live-room-main";
 const COMMENT_MAX_LENGTH = 100;
-const WATERMARK_MOVE_INTERVAL_MS = 9000;
-const WATERMARK_TIME_INTERVAL_MS = 1000;
 const FOCUS_WARNING_DURATION_MS = 2400;
+const VIEWER_BASE_COUNT = 230;
+const COURSE_TITLE = "从0到1的转变";
 
 const STATUS_TEXT = {
   offline: "未开播",
+  preheat: "即将开播",
   loading: "加载中",
   live: "直播中",
   ended: "直播已结束",
   error: "加载失败"
+};
+
+const ROOM_PATH_MAP = {
+  "/day1": 1,
+  "/day2": 2,
+  "/day3": 3
 };
 
 const FALLBACK_AVATAR =
@@ -31,17 +32,38 @@ const state = {
   watermarkMoveTimer: null,
   watermarkClockTimer: null,
   focusWarningTimer: null,
+  suppressPauseRecovery: false,
   liveStatus: "offline",
   onlineCount: 0,
+  isFullscreen: false,
+  isPseudoFullscreen: false,
+  isLandscapeVideo: false,
+  liveStartedAt: 0,
+  preheatStartAt: 0,
+  liveStartAt: 0,
+  liveDurationMs: 0,
+  serverTimeOffsetMs: 0,
+  scheduleTimer: null,
   isDevelopment: false,
   isWechatBrowser: false,
   wechatAppId: "",
+  currentDay: getDayFromPath(),
+  currentRoom: null,
   miniProgram: {
     enabled: false,
     username: "",
     path: "",
     launchButtonText: "",
     card: null
+  },
+  purchaseUrl: "",
+  courseAccess: {
+    loggedIn: false,
+    allowed: false,
+    bound: false,
+    needPhoneVerify: false,
+    message: "",
+    boundPhoneMasked: ""
   },
   wechatJsSdkReady: false,
   wechatJsSdkError: ""
@@ -54,6 +76,7 @@ const elements = {
   statusChip: document.getElementById("statusChip"),
   viewerCount: document.getElementById("viewerCount"),
   logoutButton: document.getElementById("logoutButton"),
+  playerContainer: document.getElementById("playerContainer"),
   liveVideo: document.getElementById("liveVideo"),
   chatOverlay: document.getElementById("chatOverlay"),
   chatList: document.getElementById("chatList"),
@@ -62,11 +85,23 @@ const elements = {
   retryButton: document.getElementById("retryButton"),
   errorPanel: document.getElementById("errorPanel"),
   errorMessage: document.getElementById("errorMessage"),
+  soundToggleButton: document.getElementById("soundToggleButton"),
+  fullscreenToggleButton: document.getElementById("fullscreenToggleButton"),
+  scheduleOverlay: document.getElementById("scheduleOverlay"),
+  scheduleLogo: document.getElementById("scheduleLogo"),
+  scheduleLabel: document.getElementById("scheduleLabel"),
+  scheduleCountdown: document.getElementById("scheduleCountdown"),
   authCard: document.getElementById("authCard"),
+  gateTitle: document.getElementById("gateTitle"),
+  gateDescription: document.getElementById("gateDescription"),
   wechatLoginButton: document.getElementById("wechatLoginButton"),
   mockLoginButton: document.getElementById("mockLoginButton"),
   gateLoginButton: document.getElementById("gateLoginButton"),
   gateMockLoginButton: document.getElementById("gateMockLoginButton"),
+  gateVerifyCard: document.getElementById("gateVerifyCard"),
+  gatePhoneInput: document.getElementById("gatePhoneInput"),
+  gateVerifyButton: document.getElementById("gateVerifyButton"),
+  gateVerifyMessage: document.getElementById("gateVerifyMessage"),
   userProfile: document.getElementById("userProfile"),
   profileAvatar: document.getElementById("profileAvatar"),
   profileNickname: document.getElementById("profileNickname"),
@@ -84,29 +119,52 @@ const elements = {
   courseCardSubtitle: document.getElementById("courseCardSubtitle"),
   courseCardDescription: document.getElementById("courseCardDescription"),
   courseCardHighlights: document.getElementById("courseCardHighlights"),
+  courseCardCover: document.getElementById("courseCardCover"),
+  courseCardDetailImages: document.getElementById("courseCardDetailImages"),
   courseCardPrice: document.getElementById("courseCardPrice"),
   courseLaunchHint: document.getElementById("courseLaunchHint"),
-  miniProgramLaunchWrap: document.getElementById("miniProgramLaunchWrap"),
-  miniProgramFallbackButton: document.getElementById("miniProgramFallbackButton")
+  purchaseButton: document.getElementById("purchaseButton")
 };
 
 async function initPage() {
   state.isWechatBrowser = /micromessenger/i.test(window.navigator.userAgent);
-  bindRoomMeta();
   bindSecurityGuards();
   bindEvents();
+  syncFullscreenState();
   handleAuthResultHint();
   await refreshAppConfig();
+  bindRoomMeta();
   await initWechatLaunchSupport();
-  await Promise.all([refreshLiveStatus(), refreshAuthState(), fetchInitialComments()]);
+  await refreshLiveStatus();
+  startScheduleTicker();
+  await refreshAuthState();
   connectSocket();
 }
 
+function getDayFromPath() {
+  return ROOM_PATH_MAP[window.location.pathname] || 1;
+}
+
 function bindRoomMeta() {
-  elements.roomTitle.textContent = ROOM_CONFIG.title;
-  elements.anchorName.textContent = `主播：${ROOM_CONFIG.anchorName}`;
+  const title = COURSE_TITLE;
+  elements.roomTitle.textContent = title;
+  elements.anchorName.textContent = `当前课程日：${formatDayLabel(state.currentDay)}`;
+  document.title = `${title} · ${formatDayLabel(state.currentDay)}`;
   updateOnlineCount(0);
   setStatus("loading");
+}
+
+function formatDayLabel(day) {
+  switch (Number(day)) {
+    case 1:
+      return "第一天";
+    case 2:
+      return "第二天";
+    case 3:
+      return "第三天";
+    default:
+      return `第 ${day} 天`;
+  }
 }
 
 function bindEvents() {
@@ -114,17 +172,33 @@ function bindEvents() {
   elements.gateLoginButton.addEventListener("click", redirectToWechatLogin);
   elements.mockLoginButton.addEventListener("click", handleMockLogin);
   elements.gateMockLoginButton.addEventListener("click", handleMockLogin);
+  elements.gateVerifyButton.addEventListener("click", handlePhoneBind);
+  elements.soundToggleButton.addEventListener("click", handleSoundToggle);
+  elements.fullscreenToggleButton.addEventListener("click", handleFullscreenToggle);
+  elements.gatePhoneInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      handlePhoneBind();
+    }
+  });
   elements.logoutButton.addEventListener("click", handleUserLogout);
   elements.sendButton.addEventListener("click", handleSendMessage);
   elements.retryButton.addEventListener("click", () => loadLiveStream(true));
-  elements.courseEntryButton.addEventListener("click", openCourseModal);
-  elements.courseModalClose.addEventListener("click", closeCourseModal);
-  elements.courseModalBackdrop.addEventListener("click", closeCourseModal);
-  elements.miniProgramFallbackButton.addEventListener("click", handleMiniProgramFallback);
+  elements.courseEntryButton?.addEventListener("click", handleCourseEntryClick);
+  elements.courseModalClose?.addEventListener("click", closeCourseModal);
+  elements.courseModalBackdrop?.addEventListener("click", closeCourseModal);
+  elements.purchaseButton?.addEventListener("click", handlePurchaseClick);
   elements.chatInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       event.preventDefault();
       handleSendMessage();
+    }
+  });
+
+  elements.liveVideo.addEventListener("click", () => {
+    if (elements.liveVideo.paused && state.liveStatus === "live") {
+      syncPseudoLiveProgress();
+      tryAutoPlay();
     }
   });
 
@@ -136,26 +210,56 @@ function bindEvents() {
 
   elements.liveVideo.addEventListener("playing", () => {
     if (state.liveStatus === "live") {
+      syncPseudoLiveProgress();
       setStatus("live");
     }
+    syncSoundToggleButton();
     hideError();
   });
 
+  elements.liveVideo.addEventListener("volumechange", () => {
+    syncSoundToggleButton();
+  });
+
+  elements.liveVideo.addEventListener("loadedmetadata", syncVideoPresentation);
+
   elements.liveVideo.addEventListener("waiting", () => {
-    if (state.currentUser && state.liveStatus === "live") {
+    if (state.currentUser && state.courseAccess.allowed && state.liveStatus === "live") {
       setStatus("loading");
     }
   });
 
-  elements.liveVideo.addEventListener("ended", () => {
-    if (state.liveStatus === "ended") {
-      setStatus("ended");
+  elements.liveVideo.addEventListener("pause", () => {
+    if (state.suppressPauseRecovery || state.liveStatus !== "live" || !state.currentUser || !state.courseAccess.allowed) {
+      return;
     }
+    window.setTimeout(() => {
+      if (!state.suppressPauseRecovery && elements.liveVideo.paused && state.liveStatus === "live") {
+        syncPseudoLiveProgress();
+        tryAutoPlay();
+      }
+    }, 120);
+  });
+
+  elements.liveVideo.addEventListener("ended", () => {
+    handleLiveEnded();
   });
 
   elements.liveVideo.addEventListener("error", () => {
     showError("视频播放失败，请稍后重试。");
   });
+
+  [
+    "fullscreenchange",
+    "webkitfullscreenchange",
+    "mozfullscreenchange",
+    "MSFullscreenChange"
+  ].forEach((eventName) => {
+    document.addEventListener(eventName, syncFullscreenState);
+  });
+
+  window.addEventListener("orientationchange", syncVideoPresentation);
+  window.addEventListener("resize", syncVideoPresentation);
 }
 
 function bindSecurityGuards() {
@@ -218,9 +322,13 @@ async function refreshAppConfig() {
       launchButtonText: data.miniProgram?.launchButtonText || "打开小程序查看课程",
       card: data.miniProgram?.card || null
     };
+    state.purchaseUrl = data.coursePurchase?.url || "";
+    const rooms = Array.isArray(data.courseRooms) ? data.courseRooms : [];
+    state.currentRoom = rooms.find((room) => Number(room.day) === state.currentDay) || null;
   } catch (error) {
     state.isDevelopment = false;
     state.wechatAppId = "";
+    state.currentRoom = null;
     state.miniProgram = {
       enabled: false,
       username: "",
@@ -228,7 +336,9 @@ async function refreshAppConfig() {
       launchButtonText: "打开小程序查看课程",
       card: null
     };
+    state.purchaseUrl = "";
   }
+
   syncDevLoginButtons();
   syncCourseEntry();
 }
@@ -240,15 +350,16 @@ function syncDevLoginButtons() {
 }
 
 function syncCourseEntry() {
-  const enabled = Boolean(state.miniProgram.enabled && state.miniProgram.card);
-  elements.courseEntryButton.classList.toggle("hidden", !enabled);
-
-  if (!enabled) {
-    closeCourseModal();
+  if (!elements.courseEntryButton) {
     return;
   }
+  const enabled = Boolean(state.currentUser);
+  elements.courseEntryButton.classList.toggle("hidden", !enabled);
+}
 
-  renderCourseCard();
+function handleCourseEntryClick() {
+  console.log("cart clicked");
+  window.alert("点击了小黄车");
 }
 
 function redirectToWechatLogin() {
@@ -282,10 +393,14 @@ async function handleUserLogout() {
     });
   } finally {
     state.currentUser = null;
+    state.courseAccess = getDefaultCourseAccessState();
     renderCurrentUser();
+    renderCourseAccessState();
     updateViewerGate();
     syncDevLoginButtons();
     resetPlayer();
+    replaceComments([]);
+    disconnectSocket();
   }
 }
 
@@ -300,7 +415,9 @@ async function refreshAuthState() {
 
     if (!data.loggedIn) {
       state.currentUser = null;
+      state.courseAccess = getDefaultCourseAccessState();
       renderCurrentUser();
+      renderCourseAccessState();
       resetPlayer();
       updateViewerGate();
       syncDevLoginButtons();
@@ -317,12 +434,13 @@ async function refreshAuthState() {
     renderCurrentUser();
     updateViewerGate();
     syncDevLoginButtons();
-    initWatermarks();
-    await loadLiveStream(true);
-    elements.loginStatusText.textContent = "已完成登录";
+    await refreshCourseAccess();
+    elements.loginStatusText.textContent = state.courseAccess.allowed ? "已完成登录" : "已登录待验证";
   } catch (error) {
     state.currentUser = null;
+    state.courseAccess = getDefaultCourseAccessState();
     renderCurrentUser();
+    renderCourseAccessState();
     resetPlayer();
     updateViewerGate();
     syncDevLoginButtons();
@@ -331,70 +449,199 @@ async function refreshAuthState() {
   }
 }
 
+function getDefaultCourseAccessState() {
+  return {
+    loggedIn: false,
+    allowed: false,
+    bound: false,
+    needPhoneVerify: false,
+    message: "",
+    boundPhoneMasked: ""
+  };
+}
+
+async function refreshCourseAccess() {
+  try {
+    const response = await fetch("/api/course/access", {
+      credentials: "include"
+    });
+    const data = await response.json();
+    state.courseAccess = {
+      loggedIn: Boolean(data.loggedIn),
+      allowed: Boolean(data.allowed),
+      bound: Boolean(data.bound),
+      needPhoneVerify: Boolean(data.needPhoneVerify),
+      message: data.message || "",
+      boundPhoneMasked: data.boundPhoneMasked || ""
+    };
+
+    renderCourseAccessState();
+    updateViewerGate();
+
+    if (state.courseAccess.allowed) {
+      await Promise.all([loadLiveStream(true), fetchInitialComments()]);
+      if (!state.socket) {
+        connectSocket();
+      } else if (state.socket.connected) {
+        joinViewerRoom();
+      }
+      return;
+    }
+
+    replaceComments([]);
+    resetPlayer(false);
+    disconnectSocket();
+  } catch (error) {
+    state.courseAccess = getDefaultCourseAccessState();
+    renderCourseAccessState();
+    replaceComments([]);
+    resetPlayer(false);
+  }
+}
+
 function renderCurrentUser() {
   if (!state.currentUser) {
     elements.authCard.classList.remove("hidden");
     elements.userProfile.classList.add("hidden");
-    elements.logoutButton.classList.add("hidden");
     elements.chatInput.placeholder = "请先微信授权登录";
+    syncCourseEntry();
     return;
   }
 
   elements.authCard.classList.add("hidden");
   elements.userProfile.classList.remove("hidden");
-  elements.logoutButton.classList.remove("hidden");
   elements.profileAvatar.src = sanitizeAvatarUrl(state.currentUser.avatar);
   elements.profileAvatar.alt = `${state.currentUser.nickname} 的头像`;
   elements.profileNickname.textContent = state.currentUser.nickname;
   elements.profileOpenId.textContent = `用户ID：${maskIdentifier(state.currentUser.openid)}`;
-  elements.chatInput.placeholder = `以 ${state.currentUser.nickname} 的身份发送评论`;
+  syncCourseEntry();
+}
+
+function renderCourseAccessState() {
+  if (!state.currentUser) {
+    setCourseVerifyMessage("", false);
+    return;
+  }
+
+  if (state.courseAccess.allowed) {
+    setCourseVerifyMessage("", false);
+    elements.chatInput.placeholder = `以 ${state.currentUser.nickname} 的身份发送评论`;
+    return;
+  }
+
+  if (state.courseAccess.needPhoneVerify) {
+    elements.chatInput.placeholder = "请先验证报名手机号";
+  }
+}
+
+async function handlePhoneBind() {
+  const phone = elements.gatePhoneInput.value.trim();
+  if (!/^1\d{10}$/.test(phone)) {
+    setCourseVerifyMessage("请输入正确的手机号", true);
+    return;
+  }
+
+  elements.gateVerifyButton.disabled = true;
+  setCourseVerifyMessage("正在验证手机号，请稍候...", false);
+
+  try {
+    const response = await fetch("/api/course/bind-phone", {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({ phone })
+    });
+    const data = await response.json();
+
+    if (!response.ok) {
+      setCourseVerifyMessage(data.message || "手机号验证失败", true);
+      return;
+    }
+
+    elements.gatePhoneInput.value = "";
+    setCourseVerifyMessage(data.message || "手机号验证成功", false);
+    await refreshCourseAccess();
+    elements.loginStatusText.textContent = "已完成登录";
+  } catch (error) {
+    setCourseVerifyMessage("手机号验证失败，请稍后重试。", true);
+  } finally {
+    elements.gateVerifyButton.disabled = false;
+  }
+}
+
+function setCourseVerifyMessage(message, isError) {
+  elements.gateVerifyMessage.textContent = message;
+  elements.gateVerifyMessage.style.color = isError ? "#e95757" : "#dfe9ff";
 }
 
 function updateViewerGate() {
-  elements.viewerGate.classList.toggle("hidden", Boolean(state.currentUser));
+  const shouldShow = !state.currentUser || !state.courseAccess.allowed;
+  elements.viewerGate.classList.toggle("hidden", !shouldShow);
+
+  if (!state.currentUser) {
+    elements.gateTitle.textContent = "需要登录后观看直播";
+    elements.gateDescription.textContent = "登录后才能获取播放地址、观看直播并发送评论。";
+    elements.gateLoginButton.classList.remove("hidden");
+    elements.gateMockLoginButton.classList.toggle("hidden", !state.isDevelopment);
+    elements.gateVerifyCard.classList.add("hidden");
+    return;
+  }
+
+  elements.gateTitle.textContent = "请先验证报名手机号";
+  elements.gateDescription.textContent = "完成手机号白名单验证后，才可进入课程并参与互动。";
+  elements.gateLoginButton.classList.add("hidden");
+  elements.gateMockLoginButton.classList.add("hidden");
+  elements.gateVerifyCard.classList.remove("hidden");
 }
 
 async function initWechatLaunchSupport() {
   renderMiniProgramLaunchState();
+}
 
-  if (!state.miniProgram.enabled || !state.isWechatBrowser || !state.wechatAppId || !window.wx) {
+async function refreshLiveStatus() {
+  if (!state.currentRoom?.roomId) {
+    applyRoomRuntime({
+      status: "offline",
+      startedAt: 0,
+      preheatStartAt: 0,
+      liveStartAt: 0,
+      serverNow: Date.now()
+    });
     return;
   }
 
   try {
-    const pageUrl = window.location.href.split("#")[0];
-    const response = await fetch(`/api/wechat/js-sdk-config?url=${encodeURIComponent(pageUrl)}`, {
+    const response = await fetch(`/api/live/status?roomId=${encodeURIComponent(state.currentRoom.roomId)}`, {
       credentials: "include"
     });
     const data = await response.json();
-
-    if (!response.ok || !data.success) {
-      throw new Error(data.message || "微信 JS-SDK 配置失败");
-    }
-
-    await setupWechatOpenTag(data);
+    applyRoomRuntime(data);
   } catch (error) {
-    state.wechatJsSdkReady = false;
-    state.wechatJsSdkError = error.message || "微信 JS-SDK 初始化失败";
-    renderMiniProgramLaunchState();
+    applyRoomRuntime({
+      status: "offline",
+      startedAt: 0,
+      preheatStartAt: 0,
+      liveStartAt: 0,
+      serverNow: Date.now()
+    });
   }
 }
 
-async function refreshLiveStatus() {
-  try {
-    const response = await fetch("/api/live/status", {
-      credentials: "include"
-    });
-    const data = await response.json();
-    applyLiveStatus(data.status || "offline");
-  } catch (error) {
-    applyLiveStatus("offline");
-  }
+function applyRoomRuntime(runtime = {}) {
+  applyServerTime(runtime.serverNow);
+  state.liveStartedAt = Number(runtime.startedAt) || 0;
+  state.preheatStartAt = Number(runtime.preheatStartAt) || 0;
+  state.liveStartAt = Number(runtime.liveStartAt) || 0;
+  applyLiveStatus(runtime.status || "offline");
 }
 
 function applyLiveStatus(status) {
   state.liveStatus = status;
-  if (!state.currentUser) {
+  syncSoundToggleButton();
+  updateScheduleOverlay();
+  if (!state.currentUser || !state.courseAccess.allowed) {
     setStatus(status === "live" ? "loading" : status);
     return;
   }
@@ -407,7 +654,7 @@ function applyLiveStatus(status) {
 }
 
 async function loadLiveStream(forceRefresh = false) {
-  if (!state.currentUser) {
+  if (!state.currentUser || !state.courseAccess.allowed || !state.currentRoom?.roomId) {
     return;
   }
 
@@ -420,26 +667,49 @@ async function loadLiveStream(forceRefresh = false) {
   hideError();
   setStatus("loading");
 
-  if (forceRefresh || !state.playUrl || isPlayUrlExpired()) {
-    const playInfo = await fetchPlayUrl();
-    if (!playInfo) {
-      return;
+    if (forceRefresh || !state.playUrl || isPlayUrlExpired()) {
+      const playInfo = await fetchPlayUrl();
+      if (!playInfo) {
+        return;
+      }
+      state.playUrl = playInfo.url;
+      state.playExpireAt = playInfo.expiresAt || 0;
+      state.liveStartedAt = Number(playInfo.startedAt) || state.liveStartedAt;
+      state.preheatStartAt = Number(playInfo.preheatStartAt) || state.preheatStartAt;
+      state.liveStartAt = Number(playInfo.liveStartAt) || state.liveStartAt;
+      applyServerTime(playInfo.serverNow);
     }
-    state.playUrl = playInfo.url;
-    state.playExpireAt = playInfo.expiresAt || 0;
-  }
 
   destroyHlsInstance();
+  state.suppressPauseRecovery = true;
   elements.liveVideo.pause();
   elements.liveVideo.removeAttribute("src");
+  elements.liveVideo.muted = true;
+  elements.liveVideo.defaultMuted = true;
   elements.liveVideo.load();
 
-  if (elements.liveVideo.canPlayType("application/vnd.apple.mpegurl")) {
+  if (isDirectVideoFile(state.playUrl)) {
+    attachDirectVideo(state.playUrl);
+  } else if (elements.liveVideo.canPlayType("application/vnd.apple.mpegurl")) {
     attachNativeHls(state.playUrl);
   } else if (window.Hls && window.Hls.isSupported()) {
     attachHlsJs(state.playUrl);
   } else {
     showError("当前浏览器不支持 HLS 播放，请使用较新的微信、Safari 或 Chrome。");
+  }
+
+  window.setTimeout(() => {
+    state.suppressPauseRecovery = false;
+    syncSoundToggleButton();
+  }, 120);
+}
+
+function isDirectVideoFile(url) {
+  try {
+    const pathname = new URL(url, window.location.origin).pathname.toLowerCase();
+    return [".mp4", ".mov", ".m4v", ".webm", ".ogg"].some((ext) => pathname.endsWith(ext));
+  } catch (error) {
+    return /\.(mp4|mov|m4v|webm|ogg)(\?.*)?$/i.test(url);
   }
 }
 
@@ -452,7 +722,7 @@ function isPlayUrlExpired() {
 
 async function fetchPlayUrl() {
   try {
-    const response = await fetch("/api/live/play-url", {
+    const response = await fetch(`/api/live/play-url?roomId=${encodeURIComponent(state.currentRoom.roomId)}`, {
       credentials: "include"
     });
     const data = await response.json();
@@ -470,7 +740,11 @@ async function fetchPlayUrl() {
 
     return {
       url: data.url,
-      expiresAt: data.expiresAt
+      expiresAt: data.expiresAt,
+      startedAt: data.startedAt,
+      preheatStartAt: data.preheatStartAt,
+      liveStartAt: data.liveStartAt,
+      serverNow: data.serverNow
     };
   } catch (error) {
     showError("播放地址获取失败，请检查网络后重试。");
@@ -482,9 +756,16 @@ function attachNativeHls(url) {
   elements.liveVideo.src = url;
   elements.liveVideo.addEventListener(
     "loadedmetadata",
-    () => {
-      tryAutoPlay();
-    },
+    handleVideoMetadataReady,
+    { once: true }
+  );
+}
+
+function attachDirectVideo(url) {
+  elements.liveVideo.src = url;
+  elements.liveVideo.addEventListener(
+    "loadedmetadata",
+    handleVideoMetadataReady,
     { once: true }
   );
 }
@@ -535,13 +816,21 @@ function resetPlayer(clearStatus = true) {
   destroyHlsInstance();
   state.playUrl = "";
   state.playExpireAt = 0;
+  state.liveDurationMs = 0;
+  state.suppressPauseRecovery = true;
   elements.liveVideo.pause();
   elements.liveVideo.removeAttribute("src");
   elements.liveVideo.load();
+  state.isLandscapeVideo = false;
+  syncVideoPresentation();
+  syncSoundToggleButton();
   stopWatermarks();
   if (clearStatus) {
     setStatus("offline");
   }
+  window.setTimeout(() => {
+    state.suppressPauseRecovery = false;
+  }, 120);
 }
 
 function tryAutoPlay() {
@@ -553,11 +842,306 @@ function tryAutoPlay() {
       }
     });
   }
+  syncSoundToggleButton();
+}
+
+function syncSoundToggleButton() {
+  const show =
+    Boolean(state.currentUser && state.courseAccess.allowed && state.liveStatus === "live") &&
+    elements.liveVideo.muted;
+  elements.soundToggleButton.classList.toggle("hidden", !show);
+}
+
+function handleSoundToggle() {
+  if (!state.currentUser || !state.courseAccess.allowed || state.liveStatus !== "live") {
+    return;
+  }
+  elements.liveVideo.muted = false;
+  elements.liveVideo.defaultMuted = false;
+  syncPseudoLiveProgress();
+  tryAutoPlay();
+}
+
+async function handleFullscreenToggle() {
+  if (state.isFullscreen || state.isPseudoFullscreen) {
+    exitPlayerFullscreen();
+    return;
+  }
+
+  const container = elements.playerContainer;
+  if (!container) {
+    return;
+  }
+
+  const requestFullscreen =
+    container.requestFullscreen ||
+    container.webkitRequestFullscreen ||
+    container.mozRequestFullScreen ||
+    container.msRequestFullscreen;
+
+  if (typeof requestFullscreen === "function") {
+    try {
+      await requestFullscreen.call(container);
+    } catch (error) {
+      enablePseudoFullscreen();
+      showSecurityNotice("当前环境限制网页全屏，已切换到页面内全屏模式");
+    }
+    return;
+  }
+
+  enablePseudoFullscreen();
+  if (state.isWechatBrowser) {
+    showSecurityNotice("iOS 微信可能不支持网页全屏，已尽量切换到页面内全屏模式");
+  } else {
+    showSecurityNotice("当前浏览器不支持 Fullscreen API，已切换到页面内全屏模式");
+  }
+}
+
+function exitPlayerFullscreen() {
+  if (state.isPseudoFullscreen) {
+    disablePseudoFullscreen();
+    return;
+  }
+
+  const exitFullscreen =
+    document.exitFullscreen ||
+    document.webkitExitFullscreen ||
+    document.mozCancelFullScreen ||
+    document.msExitFullscreen;
+
+  if (typeof exitFullscreen === "function") {
+    exitFullscreen.call(document).catch?.(() => {
+      disablePseudoFullscreen();
+    });
+    return;
+  }
+
+  disablePseudoFullscreen();
+}
+
+function enablePseudoFullscreen() {
+  state.isPseudoFullscreen = true;
+  syncFullscreenState();
+}
+
+function disablePseudoFullscreen() {
+  state.isPseudoFullscreen = false;
+  syncFullscreenState();
+}
+
+function getFullscreenElement() {
+  return (
+    document.fullscreenElement ||
+    document.webkitFullscreenElement ||
+    document.mozFullScreenElement ||
+    document.msFullscreenElement ||
+    null
+  );
+}
+
+function syncFullscreenState() {
+  if (!elements.playerContainer) {
+    state.isFullscreen = false;
+    state.isPseudoFullscreen = false;
+    syncFullscreenButton();
+    return;
+  }
+
+  const fullscreenElement = getFullscreenElement();
+  state.isFullscreen = fullscreenElement === elements.playerContainer;
+
+  const fullscreenActive = state.isFullscreen || state.isPseudoFullscreen;
+  elements.playerContainer.classList.toggle("fullscreen-active", fullscreenActive);
+  elements.playerContainer.classList.toggle("pseudo-fullscreen", state.isPseudoFullscreen);
+  syncVideoPresentation();
+  syncFullscreenButton();
+}
+
+function syncFullscreenButton() {
+  if (!elements.fullscreenToggleButton) {
+    return;
+  }
+
+  const isActive = state.isFullscreen || state.isPseudoFullscreen;
+  elements.fullscreenToggleButton.textContent = isActive ? "退出全屏" : "全屏";
+  elements.fullscreenToggleButton.setAttribute("aria-pressed", String(isActive));
+}
+
+function syncVideoPresentation() {
+  const videoWidth = Number(elements.liveVideo.videoWidth) || 0;
+  const videoHeight = Number(elements.liveVideo.videoHeight) || 0;
+  state.isLandscapeVideo = videoWidth > videoHeight;
+
+  elements.playerContainer?.classList.toggle("video-landscape", state.isLandscapeVideo);
+}
+
+function applyServerTime(serverNow) {
+  if (!serverNow) {
+    return;
+  }
+  state.serverTimeOffsetMs = Date.now() - Number(serverNow);
+}
+
+function getServerNow() {
+  return Date.now() - state.serverTimeOffsetMs;
+}
+
+function startScheduleTicker() {
+  stopScheduleTicker();
+  state.scheduleTimer = window.setInterval(runScheduleTick, 1000);
+  runScheduleTick();
+}
+
+function stopScheduleTicker() {
+  if (!state.scheduleTimer) {
+    return;
+  }
+
+  window.clearInterval(state.scheduleTimer);
+  state.scheduleTimer = null;
+}
+
+function runScheduleTick() {
+  updateScheduledPhase();
+  updateScheduleOverlay();
+
+  if (state.liveStatus === "live" && state.liveDurationMs > 0) {
+    syncPseudoLiveProgress();
+  }
+}
+
+function updateScheduledPhase() {
+  const now = getServerNow();
+  let nextStatus = "offline";
+
+  if (state.liveStatus === "ended") {
+    return;
+  }
+
+  if (state.liveStartAt && now >= state.liveStartAt) {
+    nextStatus = "live";
+  } else if (state.preheatStartAt && now >= state.preheatStartAt) {
+    nextStatus = "preheat";
+  }
+
+  if (nextStatus === state.liveStatus) {
+    return;
+  }
+
+  applyLiveStatus(nextStatus);
+
+  if (nextStatus === "live" && state.currentUser && state.courseAccess.allowed) {
+    loadLiveStream(true);
+    return;
+  }
+
+  if (nextStatus !== "live") {
+    resetPlayer(false);
+    setStatus(nextStatus);
+  }
+}
+
+function updateScheduleOverlay() {
+  if (!elements.scheduleOverlay) {
+    return;
+  }
+
+  if (state.liveStatus === "preheat" && state.liveStartAt) {
+    const remainingMs = Math.max(state.liveStartAt - getServerNow(), 0);
+    elements.scheduleOverlay.classList.remove("hidden", "ended-mode");
+    elements.scheduleLogo.classList.remove("hidden");
+    elements.scheduleLabel.textContent = "距离直播开始还有";
+    elements.scheduleCountdown.textContent = formatCountdown(remainingMs);
+    return;
+  }
+
+  if (state.liveStatus === "ended") {
+    elements.scheduleOverlay.classList.remove("hidden");
+    elements.scheduleOverlay.classList.add("ended-mode");
+    elements.scheduleLogo.classList.add("hidden");
+    elements.scheduleLabel.textContent = "本场直播已结束";
+    elements.scheduleCountdown.textContent = "";
+    return;
+  }
+
+  elements.scheduleOverlay.classList.add("hidden");
+  elements.scheduleOverlay.classList.remove("ended-mode");
+  elements.scheduleLogo.classList.remove("hidden");
+}
+
+function formatCountdown(remainingMs) {
+  const totalSeconds = Math.max(Math.ceil(remainingMs / 1000), 0);
+  const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, "0");
+  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  return `${minutes}:${seconds}`;
+}
+
+function handleVideoMetadataReady() {
+  syncVideoPresentation();
+  const durationSeconds = Number(elements.liveVideo.duration);
+  state.liveDurationMs =
+    Number.isFinite(durationSeconds) && durationSeconds > 0 ? Math.floor(durationSeconds * 1000) : 0;
+
+  if (state.liveStatus === "live") {
+    const canContinue = syncPseudoLiveProgress();
+    if (!canContinue) {
+      return;
+    }
+  }
+
+  tryAutoPlay();
+}
+
+function syncPseudoLiveProgress() {
+  if (state.liveStatus !== "live" || !state.liveStartedAt) {
+    return true;
+  }
+
+  const elapsedSeconds = Math.max(Math.floor((getServerNow() - state.liveStartedAt) / 1000), 0);
+
+  if (state.liveDurationMs > 0) {
+    const durationSeconds = state.liveDurationMs / 1000;
+    if (elapsedSeconds >= durationSeconds) {
+      handleLiveEnded();
+      return false;
+    }
+
+    const safeTarget = Math.min(elapsedSeconds, Math.max(durationSeconds - 0.25, 0));
+    if (Number.isFinite(safeTarget) && Math.abs((elements.liveVideo.currentTime || 0) - safeTarget) > 1) {
+      elements.liveVideo.currentTime = safeTarget;
+    }
+    return true;
+  }
+
+  if (Math.abs((elements.liveVideo.currentTime || 0) - elapsedSeconds) > 1) {
+    elements.liveVideo.currentTime = elapsedSeconds;
+  }
+  return true;
+}
+
+function handleLiveEnded() {
+  state.liveStatus = "ended";
+  state.suppressPauseRecovery = true;
+  if (state.liveDurationMs > 0) {
+    elements.liveVideo.currentTime = Math.max(state.liveDurationMs / 1000 - 0.1, 0);
+  }
+  elements.liveVideo.pause();
+  setStatus("ended");
+  syncSoundToggleButton();
+  updateScheduleOverlay();
+  window.setTimeout(() => {
+    state.suppressPauseRecovery = false;
+  }, 120);
 }
 
 async function fetchInitialComments() {
+  if (!state.currentRoom?.roomId || !state.courseAccess.allowed) {
+    replaceComments([]);
+    return;
+  }
+
   try {
-    const response = await fetch("/api/comments", {
+    const response = await fetch(`/api/comments?roomId=${encodeURIComponent(state.currentRoom.roomId)}`, {
       credentials: "include"
     });
     const data = await response.json();
@@ -568,7 +1152,7 @@ async function fetchInitialComments() {
 }
 
 function connectSocket() {
-  if (typeof io !== "function") {
+  if (typeof io !== "function" || !state.currentRoom?.roomId || state.socket) {
     return;
   }
 
@@ -577,20 +1161,44 @@ function connectSocket() {
   });
 
   state.socket.on("connect", () => {
-    state.socket.emit("live:join", { room: ROOM_NAME, role: "viewer" });
+    joinViewerRoom();
+  });
+
+  state.socket.on("join:error", ({ message }) => {
+    if (message) {
+      setCourseVerifyMessage(message, true);
+    }
   });
 
   state.socket.on("comment:new", (comment) => {
+    if (comment?.roomId !== state.currentRoom.roomId) {
+      return;
+    }
     appendComment(comment);
   });
 
-  state.socket.on("comment:delete", ({ id }) => {
+  state.socket.on("comment:delete", ({ id, roomId }) => {
+    if (roomId !== state.currentRoom.roomId) {
+      return;
+    }
     removeComment(id);
   });
 
-  state.socket.on("live:status", ({ status }) => {
-    applyLiveStatus(status || "offline");
-    if (status === "live" && state.currentUser) {
+  state.socket.on("live:status", (payload = {}) => {
+    const { roomId, status, startedAt, preheatStartAt, liveStartAt, serverNow } = payload;
+    if (roomId !== state.currentRoom.roomId) {
+      return;
+    }
+
+    applyRoomRuntime({
+      roomId,
+      status,
+      startedAt,
+      preheatStartAt,
+      liveStartAt,
+      serverNow
+    });
+    if (status === "live" && state.currentUser && state.courseAccess.allowed) {
       loadLiveStream(true);
     } else if (status !== "live") {
       resetPlayer(false);
@@ -598,9 +1206,30 @@ function connectSocket() {
     }
   });
 
-  state.socket.on("online:update", ({ count }) => {
+  state.socket.on("online:update", ({ roomId, count }) => {
+    if (roomId !== state.currentRoom.roomId) {
+      return;
+    }
     updateOnlineCount(count);
   });
+}
+
+function joinViewerRoom() {
+  if (!state.socket || !state.socket.connected || !state.currentRoom?.roomId || !state.courseAccess.allowed) {
+    return;
+  }
+
+  state.socket.emit("live:join", {
+    roomId: state.currentRoom.roomId,
+    role: "viewer"
+  });
+}
+
+function disconnectSocket() {
+  if (state.socket) {
+    state.socket.disconnect();
+    state.socket = null;
+  }
 }
 
 function replaceComments(comments) {
@@ -648,6 +1277,7 @@ function removeComment(id) {
 function isValidComment(comment) {
   return Boolean(
     comment &&
+      comment.roomId === state.currentRoom?.roomId &&
       typeof comment.id === "string" &&
       typeof comment.nickname === "string" &&
       typeof comment.avatar === "string" &&
@@ -693,38 +1323,7 @@ function renderComments() {
 
   elements.chatList.replaceChildren(fragment);
   elements.chatList.scrollTop = elements.chatList.scrollHeight;
-  renderOverlayComments();
-}
-
-function renderOverlayComments() {
-  const fragment = document.createDocumentFragment();
-
-  state.comments.slice(-3).forEach((comment) => {
-    const item = document.createElement("div");
-    item.className = "overlay-message";
-
-    const avatar = document.createElement("img");
-    avatar.className = "overlay-avatar";
-    avatar.src = sanitizeAvatarUrl(comment.avatar);
-    avatar.alt = `${comment.nickname} 的头像`;
-
-    const body = document.createElement("div");
-    body.className = "overlay-body";
-
-    const author = document.createElement("span");
-    author.className = "overlay-author";
-    author.textContent = comment.nickname;
-
-    const text = document.createElement("span");
-    text.className = "overlay-text";
-    text.textContent = comment.content;
-
-    body.append(author, text);
-    item.append(avatar, body);
-    fragment.appendChild(item);
-  });
-
-  elements.chatOverlay.replaceChildren(fragment);
+  elements.chatOverlay.replaceChildren();
 }
 
 async function handleSendMessage() {
@@ -745,6 +1344,11 @@ async function handleSendMessage() {
     return;
   }
 
+  if (!state.courseAccess.allowed) {
+    window.alert("请先完成报名手机号验证");
+    return;
+  }
+
   try {
     const response = await fetch("/api/comments", {
       method: "POST",
@@ -752,7 +1356,10 @@ async function handleSendMessage() {
       headers: {
         "Content-Type": "application/json"
       },
-      body: JSON.stringify({ content })
+      body: JSON.stringify({
+        roomId: state.currentRoom.roomId,
+        content
+      })
     });
     const data = await response.json();
 
@@ -771,73 +1378,9 @@ async function handleSendMessage() {
 }
 
 function initWatermarks() {
-  if (!state.currentUser) {
-    stopWatermarks();
-    elements.watermarkLayer.classList.add("hidden");
-    return;
-  }
-
-  elements.watermarkLayer.classList.remove("hidden");
-  elements.watermarkLayer.replaceChildren();
-
-  const items = [];
-  for (let index = 0; index < 3; index += 1) {
-    const item = document.createElement("div");
-    item.className = "watermark-item";
-
-    const line1 = document.createElement("span");
-    line1.className = "watermark-line";
-    line1.textContent = `昵称：${state.currentUser.nickname}`;
-
-    const line2 = document.createElement("span");
-    line2.className = "watermark-line";
-    line2.textContent = `ID：${maskIdentifier(state.currentUser.openid)}`;
-
-    const line3 = document.createElement("span");
-    line3.className = "watermark-line";
-    line3.dataset.role = "time";
-    line3.textContent = `时间：${formatNow()}`;
-
-    item.append(line1, line2, line3);
-    elements.watermarkLayer.appendChild(item);
-    items.push(item);
-  }
-
-  moveWatermarks(items, true);
   stopWatermarks();
-
-  state.watermarkMoveTimer = window.setInterval(() => {
-    moveWatermarks(items, false);
-  }, WATERMARK_MOVE_INTERVAL_MS);
-
-  state.watermarkClockTimer = window.setInterval(() => {
-    items.forEach((item) => {
-      const timeNode = item.querySelector('[data-role="time"]');
-      if (timeNode) {
-        timeNode.textContent = `时间：${formatNow()}`;
-      }
-    });
-  }, WATERMARK_TIME_INTERVAL_MS);
-}
-
-function moveWatermarks(items, initial) {
-  items.forEach((item) => {
-    const maxX = Math.max(elements.watermarkLayer.clientWidth - item.offsetWidth - 12, 12);
-    const maxY = Math.max(elements.watermarkLayer.clientHeight - item.offsetHeight - 12, 12);
-    const x = randomBetween(12, maxX);
-    const y = randomBetween(12, maxY);
-
-    if (initial) {
-      item.style.transition = "none";
-      item.style.transform = `translate(${x}px, ${y}px)`;
-      requestAnimationFrame(() => {
-        item.style.transition = "transform 12s linear";
-      });
-      return;
-    }
-
-    item.style.transform = `translate(${x}px, ${y}px)`;
-  });
+  elements.watermarkLayer.classList.add("hidden");
+  elements.watermarkLayer.replaceChildren();
 }
 
 function stopWatermarks() {
@@ -866,23 +1409,12 @@ function showSecurityNotice(message) {
 
 function setStatus(status) {
   const text = STATUS_TEXT[status] || STATUS_TEXT.offline;
-  elements.statusChip.textContent = text;
   elements.liveStatusText.textContent = text;
-
-  if (status === "live") {
-    elements.statusChip.style.background = "rgba(24, 210, 110, 0.22)";
-  } else if (status === "loading") {
-    elements.statusChip.style.background = "rgba(255, 184, 77, 0.2)";
-  } else if (status === "error" || status === "ended") {
-    elements.statusChip.style.background = "rgba(255, 107, 107, 0.2)";
-  } else {
-    elements.statusChip.style.background = "rgba(255, 255, 255, 0.14)";
-  }
 }
 
 function updateOnlineCount(count) {
-  state.onlineCount = Number(count) || 0;
-  elements.viewerCount.textContent = `${state.onlineCount} 人在线`;
+  state.onlineCount = Math.max(Number(count) || 0, 0);
+  elements.viewerCount.textContent = `${state.onlineCount + VIEWER_BASE_COUNT} 人在线`;
 }
 
 function showError(message) {
@@ -897,163 +1429,155 @@ function hideError() {
 
 function renderCourseCard() {
   const card = state.miniProgram.card;
-  if (!card) {
+  if (
+    !card ||
+    !elements.courseCardTag ||
+    !elements.courseCardTitle ||
+    !elements.courseCardSubtitle ||
+    !elements.courseCardDescription ||
+    !elements.courseCardHighlights ||
+    !elements.courseCardPrice ||
+    !elements.courseLaunchHint ||
+    !elements.purchaseButton
+  ) {
     return;
   }
 
   elements.courseCardTag.textContent = card.tag || "升格课程";
-  elements.courseCardTitle.textContent = card.title || "升格课程介绍";
-  elements.courseCardSubtitle.textContent =
-    card.subtitle || "把直播间里的兴趣，顺滑带到你的小程序课程页";
-  elements.courseCardDescription.textContent = card.description || "";
-  elements.courseCardPrice.textContent = card.priceLabel || "";
-  elements.miniProgramFallbackButton.textContent =
-    state.miniProgram.launchButtonText || "打开小程序查看课程";
+  elements.courseCardTitle.textContent = card.title || "升格课程";
+  elements.courseCardSubtitle.textContent = card.subtitle || "系统课程进阶内容展示区";
+  elements.courseCardDescription.textContent =
+    card.description || "这里将补充课程简介、适合人群与学习收获。";
+  elements.courseCardPrice.textContent = card.priceLabel || "课程价格与权益待补充";
+  elements.purchaseButton.textContent = card.buttonText || "立即购买";
 
   const fragment = document.createDocumentFragment();
   (Array.isArray(card.highlights) ? card.highlights : []).forEach((item) => {
-    const badge = document.createElement("span");
-    badge.className = "course-highlight-badge";
+    const badge = document.createElement("article");
+    badge.className = "course-highlight-card";
     badge.textContent = item;
     fragment.appendChild(badge);
   });
   elements.courseCardHighlights.replaceChildren(fragment);
 
-  renderMiniProgramLaunchState();
+  renderCourseCardImages(card);
+  renderPurchaseState(card);
+}
+
+function renderCourseCardImages(card) {
+  if (!elements.courseCardDetailImages) {
+    return;
+  }
+
+  renderImageSlot(elements.courseCardCover, card.coverImage, "课程主图待补充");
+
+  const detailImages = Array.isArray(card.detailImages) ? card.detailImages : [];
+  if (!detailImages.length) {
+    const placeholder = document.createElement("div");
+    placeholder.className = "course-image-slot course-image-slot--detail";
+    placeholder.innerHTML = "<span>详情图片待补充</span>";
+    elements.courseCardDetailImages.replaceChildren(placeholder);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  detailImages.forEach((imageUrl) => {
+    const slot = document.createElement("div");
+    slot.className = "course-image-slot course-image-slot--detail";
+    renderImageSlot(slot, imageUrl, "详情图片待补充");
+    fragment.appendChild(slot);
+  });
+  elements.courseCardDetailImages.replaceChildren(fragment);
+}
+
+function renderImageSlot(container, imageUrl, placeholderText) {
+  if (!container) {
+    return;
+  }
+
+  const safeUrl = sanitizeHttpUrl(imageUrl);
+  if (!safeUrl) {
+    container.classList.add("is-placeholder");
+    container.innerHTML = `<span>${escapeHtml(placeholderText)}</span>`;
+    return;
+  }
+
+  container.classList.remove("is-placeholder");
+  container.innerHTML = "";
+  const image = document.createElement("img");
+  image.src = safeUrl;
+  image.alt = placeholderText;
+  image.loading = "lazy";
+  container.appendChild(image);
+}
+
+function renderPurchaseState(card) {
+  if (!elements.courseLaunchHint || !elements.purchaseButton) {
+    return;
+  }
+  elements.courseLaunchHint.textContent =
+    card.noticeText || "课程价格、购买权益和详情图片可在后续继续补充。";
+  elements.purchaseButton.disabled = false;
 }
 
 function renderMiniProgramLaunchState() {
-  const isEnabled = Boolean(state.miniProgram.enabled);
-  const launchReady = Boolean(state.wechatJsSdkReady && state.isWechatBrowser && isEnabled);
-
-  elements.miniProgramLaunchWrap.classList.toggle("hidden", !launchReady);
-  elements.miniProgramFallbackButton.classList.toggle("hidden", launchReady);
-
-  if (!isEnabled) {
-    elements.courseLaunchHint.textContent = "请先在服务端 .env 中补全小程序原始 ID 和页面路径。";
-    return;
-  }
-
-  if (!state.isWechatBrowser) {
-    elements.courseLaunchHint.textContent = "当前不是微信内置浏览器，请用手机微信打开此页面后再测试。";
-    return;
-  }
-
-  if (state.wechatJsSdkReady) {
-    elements.courseLaunchHint.textContent = "当前已接入微信跳转能力，点击下方按钮可直接打开小程序课程页。";
-    return;
-  }
-
-  elements.courseLaunchHint.textContent =
-    state.wechatJsSdkError || "微信环境检测中，请稍候再试；如果始终失败，请确认当前域名已启用 HTTPS。";
+  renderPurchaseState(state.miniProgram.card || {});
 }
 
 function openCourseModal() {
+  if (!elements.courseModal) {
+    return;
+  }
   elements.courseModal.classList.remove("hidden");
   elements.courseModal.setAttribute("aria-hidden", "false");
   document.body.classList.add("modal-open");
 }
 
 function closeCourseModal() {
+  if (!elements.courseModal) {
+    return;
+  }
   elements.courseModal.classList.add("hidden");
   elements.courseModal.setAttribute("aria-hidden", "true");
   document.body.classList.remove("modal-open");
 }
 
-function handleMiniProgramFallback() {
-  if (!state.miniProgram.enabled) {
-    window.alert("小程序跳转信息尚未配置完成，请先补全配置。");
+async function handlePurchaseClick() {
+  if (!elements.purchaseButton) {
     return;
   }
+  elements.purchaseButton.disabled = true;
+  const originalText = elements.purchaseButton.textContent;
+  elements.purchaseButton.textContent = "加载中...";
 
-  if (!state.isWechatBrowser) {
-    window.alert("请使用手机微信打开当前页面，再点击按钮跳转到小程序。");
-    return;
+  try {
+    const response = await fetch("/api/course/purchase-link", {
+      credentials: "include"
+    });
+    const data = await response.json();
+
+    if (!response.ok || !data.success || !data.url) {
+      window.alert(data.message || "购买通道暂未配置完成，请稍后再试。");
+      return;
+    }
+
+    window.location.href = data.url;
+  } catch (error) {
+    window.alert("购买通道暂未配置完成，请稍后再试。");
+  } finally {
+    elements.purchaseButton.disabled = false;
+    elements.purchaseButton.textContent = originalText;
   }
-
-  window.alert("微信跳转按钮初始化尚未完成，请确认 HTTPS 域名、JS-SDK 签名和公众号配置。");
 }
 
 async function setupWechatOpenTag(config) {
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (callback) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      callback();
-    };
-
-    window.wx.config({
-      debug: false,
-      appId: config.appId,
-      timestamp: config.timestamp,
-      nonceStr: config.nonceStr,
-      signature: config.signature,
-      jsApiList: [],
-      openTagList: ["wx-open-launch-weapp"]
-    });
-
-    window.wx.ready(() => {
-      finish(resolve);
-    });
-
-    window.wx.error((error) => {
-      finish(() => reject(new Error(error?.errMsg || "wx.config 校验失败")));
-    });
-  });
-
-  state.wechatJsSdkReady = true;
+  state.wechatJsSdkReady = false;
   state.wechatJsSdkError = "";
-  injectMiniProgramLaunchTag();
   renderMiniProgramLaunchState();
 }
 
 function injectMiniProgramLaunchTag() {
-  if (!state.miniProgram.enabled) {
-    return;
-  }
-
-  const buttonText = escapeHtml(state.miniProgram.launchButtonText || "打开小程序查看课程");
-  const username = escapeHtml(state.miniProgram.username);
-  const path = escapeHtml(state.miniProgram.path);
-
-  elements.miniProgramLaunchWrap.innerHTML = `
-    <wx-open-launch-weapp id="launchWeappTag" username="${username}" path="${path}">
-      <script type="text/wxtag-template">
-        <style>
-          .launch-btn {
-            width: 100%;
-            height: 52px;
-            border: 0;
-            border-radius: 18px;
-            color: #1c1300;
-            font-size: 16px;
-            font-weight: 700;
-            background: linear-gradient(135deg, #ffd54f, #ffb300);
-            box-shadow: 0 16px 28px rgba(255, 191, 0, 0.28);
-          }
-        </style>
-        <button class="launch-btn">${buttonText}</button>
-      </script>
-    </wx-open-launch-weapp>
-  `;
-
-  const launchTag = document.getElementById("launchWeappTag");
-  if (!launchTag) {
-    return;
-  }
-
-  launchTag.addEventListener("error", () => {
-    state.wechatJsSdkReady = false;
-    state.wechatJsSdkError = "微信开放标签加载失败，请检查公众号与小程序是否已关联。";
-    renderMiniProgramLaunchState();
-  });
-
-  launchTag.addEventListener("launch", () => {
-    closeCourseModal();
-  });
+  return undefined;
 }
 
 function escapeHtml(value) {
@@ -1123,9 +1647,8 @@ function randomBetween(min, max) {
 window.addEventListener("beforeunload", () => {
   destroyHlsInstance();
   stopWatermarks();
-  if (state.socket) {
-    state.socket.disconnect();
-  }
+  stopScheduleTicker();
+  disconnectSocket();
 });
 
 document.addEventListener("DOMContentLoaded", initPage);
